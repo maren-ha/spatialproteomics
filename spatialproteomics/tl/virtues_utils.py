@@ -56,9 +56,7 @@ def _load_base_config(virtues_path=None) -> dict:
     else:
         spec = importlib.util.find_spec("virtues")
         if spec is None or spec.submodule_search_locations is None:
-            raise ImportError(
-                "sp.tl.virtues(...) requires an importable local VirTues package."
-            )
+            raise ImportError("sp.tl.virtues(...) requires an importable local VirTues package.")
         virtues_package_root = Path(list(spec.submodule_search_locations)[0]).parent
     config_path = virtues_package_root / "configs" / "base_config.yaml"
     with open(config_path) as f:
@@ -141,7 +139,9 @@ def validate_and_normalize_protein_mapping(
 
     missing_markers = [marker for marker in mapping["marker_name"] if marker not in channels]
     if missing_markers:  # intersect to markers that are both in the channels and in the mapping
-        logger.warning(f"Dropping markers from protein_mapping that are not present in the image channels: {missing_markers}.")
+        logger.warning(
+            f"Dropping markers from protein_mapping that are not present in the image channels: {missing_markers}."
+        )
         mapping = mapping[mapping["marker_name"].isin(channels)].copy()
 
     if len(mapping) == 0:
@@ -169,6 +169,7 @@ def validate_and_normalize_protein_mapping(
 
 def _download_uniprot_fasta(protein_id: str) -> str:
     import requests
+
     response = requests.get(f"https://rest.uniprot.org/uniprotkb/{protein_id}.fasta", timeout=60)
     if response.status_code != 200:
         raise ValueError(f"Could not download FASTA sequence for UniProt ID {protein_id!r}.")
@@ -195,9 +196,9 @@ def _compute_virtues_marker_embeddings(protein_ids: list[str], device: str = "cu
     return embeddings
 
 
-def _resolve_mean_std(mean: Optional[pd.Series],
-                      std: Optional[pd.Series],
-                      markers: list[str]) -> tuple[np.ndarray, np.ndarray, str]:
+def _resolve_mean_std(
+    mean: Optional[pd.Series], std: Optional[pd.Series], markers: list[str]
+) -> tuple[np.ndarray, np.ndarray, str]:
     if (mean is None) != (std is None):
         raise ValueError("mean and std must either both be supplied or both be None.")
     if mean is None:
@@ -307,7 +308,14 @@ def preprocess_for_virtues(
     return image, attrs
 
 
-def load_virtues_model(marker_embeddings, model_name: str, cache_dir=None, virtues_path=None, device: str = "cuda", load_segmentation_head: bool = False):
+def load_virtues_model(
+    marker_embeddings,
+    model_name: str,
+    cache_dir=None,
+    virtues_path=None,
+    device: str = "cuda",
+    load_segmentation_head: bool = False,
+):
     """Load the VirTues model backbone and optionally load its segmentation head.
 
     Returns (backbone, head), with head=None when segmentation components are not requested.
@@ -357,12 +365,8 @@ def load_virtues_model(marker_embeddings, model_name: str, cache_dir=None, virtu
             filename=registry["segmentation_checkpoint"],
             cache_dir=cache_dir,
         )
-        segmentation_model = VirtuesSegmentationHead(
-            virtues_model=model, dim_out=5, num_celltypes=9
-        )
-        segmentation_model.load_state_dict(
-            load_file(segmentation_path, device=device), strict=False
-        )
+        segmentation_model = VirtuesSegmentationHead(virtues_model=model, dim_out=5, num_celltypes=9)
+        segmentation_model.load_state_dict(load_file(segmentation_path, device=device), strict=False)
         segmentation_model = segmentation_model.to(device).eval()
     return model, segmentation_model
 
@@ -376,7 +380,9 @@ def _virtues_aggregate_patch_embeddings(
 ) -> np.ndarray:
     """Aggregate crop-local tokens by pixel overlap, preserving the supplied cell order."""
     if patch_embeddings.ndim != 4 or crop_coords_yx.shape != (patch_embeddings.shape[0], 2):
-        raise ValueError("Patch embeddings and crop coordinates must have shapes [crop, token_y, token_x, embedding] and [crop, 2].")
+        raise ValueError(
+            "Patch embeddings and crop coordinates must have shapes [crop, token_y, token_x, embedding] and [crop, 2]."
+        )
     if not np.issubdtype(crop_coords_yx.dtype, np.number) or not np.isfinite(crop_coords_yx).all():
         raise ValueError("Crop coordinates must be finite numeric top-left (y, x) positions.")
     if np.any(crop_coords_yx < 0) or not np.array_equal(crop_coords_yx, np.rint(crop_coords_yx)):
@@ -430,9 +436,7 @@ def _virtues_aggregate_patch_embeddings(
             tokens = np.stack(cell_tokens[cell_id])
             weights_array = np.asarray(weights[cell_id], dtype=tokens.dtype)
             weights_array = weights_array / weights_array.sum()
-            values[row] = np.sum(tokens * weights_array[:, None], axis=0).astype(
-                np.float32
-            )
+            values[row] = np.sum(tokens * weights_array[:, None], axis=0).astype(np.float32)
 
     return values
 
@@ -447,7 +451,9 @@ def _project_virtues_cell_types_to_segmentation(
     All supplied class IDs participate, including 0 if present; ties choose the lowest class ID.
     """
     if segmentation.ndim != 2 or cell_type_prediction.shape != segmentation.shape or cell_ids.ndim != 1:
-        raise ValueError("Cell type predictions and segmentation must have matching two-dimensional shapes and cell_ids must be one-dimensional.")
+        raise ValueError(
+            "Cell type predictions and segmentation must have matching two-dimensional shapes and cell_ids must be one-dimensional."
+        )
     cell_types = []
     for cell_id in cell_ids:
         mask = segmentation == cell_id
@@ -509,7 +515,8 @@ def _run_virtues_segmentation(
     if return_cell_type_prediction:
         # -------- suppress cell types None and Unknown, following the VirTues tutorial.
         suppressed_cell_type_ids = [
-            cell_type_id for cell_type_id, cell_type in VIRTUES_CELL_TYPE_MAPPING.items()
+            cell_type_id
+            for cell_type_id, cell_type in VIRTUES_CELL_TYPE_MAPPING.items()
             if cell_type in {"None", "Unknown"}
         ]
         semantic_logits = semantic_logits.cpu().clone()
@@ -556,16 +563,9 @@ def _run_virtues_segmentation(
 
 def _stack_crop_tokens(crop_tokens, indices):
     """Stack crop-local token grids and their top-left pixel (y, x) coordinates."""
-    ordered = sorted(
-        zip(indices, crop_tokens), key=lambda item: (int(item[0][0]), int(item[0][1]))
-    )
-    tokens = [
-        token.detach().cpu().numpy() if hasattr(token, "detach") else np.asarray(token)
-        for _, token in ordered
-    ]
-    coords = np.asarray(
-        [[int(idx[0]), int(idx[1])] for idx, _ in ordered], dtype=np.int32
-    )
+    ordered = sorted(zip(indices, crop_tokens), key=lambda item: (int(item[0][0]), int(item[0][1])))
+    tokens = [token.detach().cpu().numpy() if hasattr(token, "detach") else np.asarray(token) for _, token in ordered]
+    coords = np.asarray([[int(idx[0]), int(idx[1])] for idx, _ in ordered], dtype=np.int32)
     return np.stack(tokens, axis=0), coords
 
 
@@ -668,6 +668,7 @@ def _virtues(
         raise ValueError("mode='embed_cells' requires a segmentation array.")
     _add_virtues_path(virtues_path)
     import torch
+
     if not torch.cuda.is_available():
         raise RuntimeError("sp.tl.virtues(...) requires CUDA for v0.1 model execution.")
     if batch_size is None:

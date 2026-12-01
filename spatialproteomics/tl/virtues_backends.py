@@ -73,10 +73,14 @@ def _validate_virtues_arguments_xarray(
         raise ValueError("mode must be either 'segment' or 'embed_cells'.")
     expected_dims = (Dims.CHANNELS, Dims.Y, Dims.X)
     if obj[image_key].dims != expected_dims:
-        raise ValueError(f"Image layer {image_key!r} must have dimensions {list(expected_dims)}; found {list(obj[image_key].dims)}.")
+        raise ValueError(
+            f"Image layer {image_key!r} must have dimensions {list(expected_dims)}; found {list(obj[image_key].dims)}."
+        )
     if mode == "segment":
         if segmentation_key_added == Layers.SEGMENTATION and Layers.SEGMENTATION in obj:
-            raise ValueError("Canonical segmentation '_segmentation' already exists. Choose a custom segmentation_key_added; overwrite=True cannot replace canonical cells.")
+            raise ValueError(
+                "Canonical segmentation '_segmentation' already exists. Choose a custom segmentation_key_added; overwrite=True cannot replace canonical cells."
+            )
         output_keys = [segmentation_key_added]
         if cell_type_prediction_key_added is not None:
             output_keys.append(cell_type_prediction_key_added)
@@ -134,7 +138,9 @@ def _validate_virtues_arguments_spatialdata(
         # cell embeddings are fields within the linked table
         check_valid_name(cell_embedding_key_added)
         if table_key in obj.tables and cell_embedding_key_added in obj.tables[table_key].obsm and not overwrite:
-            raise ValueError(f"Cell embedding {cell_embedding_key_added!r} already exists. Use overwrite=True or choose another key.")
+            raise ValueError(
+                f"Cell embedding {cell_embedding_key_added!r} already exists. Use overwrite=True or choose another key."
+            )
     if store_patch_embeddings:
         destinations.append((patch_embedding_key_added, obj.tables))
 
@@ -215,8 +221,13 @@ def _prepare_virtues_spatialdata_cell_table(
         check_valid_name(table_key)
         check_key_is_case_insensitively_unique(table_key, {name.lower() for _, name, _ in sdata.gen_elements()})
         cells = np.unique(segmentation_cell_ids[segmentation_cell_ids > 0])
-        obs = pd.DataFrame({SDFeatures.ID: cells, SDFeatures.REGION: pd.Categorical([segmentation_key] * len(cells))}, index=cells.astype(str))
-        table = TableModel.parse(AnnData(obs=obs), region=segmentation_key, region_key=SDFeatures.REGION, instance_key=SDFeatures.ID)
+        obs = pd.DataFrame(
+            {SDFeatures.ID: cells, SDFeatures.REGION: pd.Categorical([segmentation_key] * len(cells))},
+            index=cells.astype(str),
+        )
+        table = TableModel.parse(
+            AnnData(obs=obs), region=segmentation_key, region_key=SDFeatures.REGION, instance_key=SDFeatures.ID
+        )
         return table, np.arange(len(cells)), cells
 
     table = _process_adata(sdata, table_key=table_key)
@@ -228,7 +239,9 @@ def _prepare_virtues_spatialdata_cell_table(
     cells = table.obs[instance_key].to_numpy()[rows]
     if pd.Index(cells).has_duplicates:
         raise ValueError("Cell table contains duplicate instance IDs within the selected region.")
-    _, matched = join_spatialelement_table(sdata=sdata, spatial_element_names=segmentation_key, table_name=table_key, how="left", match_rows="no")
+    _, matched = join_spatialelement_table(
+        sdata=sdata, spatial_element_names=segmentation_key, table_name=table_key, how="left", match_rows="no"
+    )
     if matched is None or len(matched) != len(rows):
         raise ValueError("Cell table contains instance IDs absent from the selected segmentation.")
     return table, rows, cells
@@ -381,7 +394,11 @@ def _get_stored_virtues_marker_embeddings_spatialdata(
     )
     if metadata_matches:
         order = pd.Index(table.obs["marker_name"]).get_indexer(mapping["marker_name"])
-        if len(table) == len(mapping) and np.all(order >= 0) and table.obs["protein_id"].iloc[order].tolist() == mapping["protein_id"].tolist():
+        if (
+            len(table) == len(mapping)
+            and np.all(order >= 0)
+            and table.obs["protein_id"].iloc[order].tolist() == mapping["protein_id"].tolist()
+        ):
             return np.asarray(table.X[order]).astype(np.float32)
     raise ValueError(
         f"Marker embedding table {marker_embedding_key!r} exists but metadata does not match the "
@@ -410,7 +427,11 @@ def _add_patch_embeddings_xarray(
 
     if crop_coords_yx.shape != (patch_embeddings.shape[0], 2):
         raise ValueError("crop_coords_yx must have shape [crop, 2] with one top-left coordinate per crop.")
-    if not np.isfinite(crop_coords_yx).all() or np.any(crop_coords_yx < 0) or not np.array_equal(crop_coords_yx, np.rint(crop_coords_yx)):
+    if (
+        not np.isfinite(crop_coords_yx).all()
+        or np.any(crop_coords_yx < 0)
+        or not np.array_equal(crop_coords_yx, np.rint(crop_coords_yx))
+    ):
         raise ValueError("crop_coords_yx must contain finite non-negative integer top-left coordinates.")
 
     n_crops, token_y, token_x, embedding_dim = patch_embeddings.shape
@@ -425,9 +446,7 @@ def _add_patch_embeddings_xarray(
     obj = _drop_if_overwrite(obj, patch_embedding_key_added, overwrite)
     obj = _drop_if_overwrite(obj, crop_coord_key_added, overwrite)
     for coord in coord_values:
-        if coord in obj.coords and not any(
-            coord in obj[var].dims for var in obj.data_vars
-        ):
+        if coord in obj.coords and not any(coord in obj[var].dims for var in obj.data_vars):
             obj = obj.drop_vars(coord)
 
     coord_attrs = {
@@ -436,7 +455,11 @@ def _add_patch_embeddings_xarray(
     }
     outputs = xr.Dataset(
         {
-            patch_embedding_key_added: ([VIRTUES_CROPS_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM], patch_embeddings.astype(np.float16), attrs),
+            patch_embedding_key_added: (
+                [VIRTUES_CROPS_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM],
+                patch_embeddings.astype(np.float16),
+                attrs,
+            ),
             crop_coord_key_added: ([VIRTUES_CROPS_DIM, YX_DIM], crop_coords_yx.astype(np.int32), coord_attrs),
         },
         coords=coord_values,
@@ -463,13 +486,19 @@ def _add_patch_embeddings_spatialdata(
         raise ValueError("patch_embeddings must have shape [crop, token_y, token_x, embedding].")
     if crop_coords_yx.shape != (patch_embeddings.shape[0], 2):
         raise ValueError("crop_coords_yx must have shape [crop, 2] with one top-left coordinate per crop.")
-    if not np.isfinite(crop_coords_yx).all() or np.any(crop_coords_yx < 0) or not np.array_equal(crop_coords_yx, np.rint(crop_coords_yx)):
+    if (
+        not np.isfinite(crop_coords_yx).all()
+        or np.any(crop_coords_yx < 0)
+        or not np.array_equal(crop_coords_yx, np.rint(crop_coords_yx))
+    ):
         raise ValueError("crop_coords_yx must contain finite non-negative integer top-left coordinates.")
     if patch_embedding_key_added in obj and patch_embedding_key_added not in obj.tables:
         raise ValueError("Token destination belongs to another element type.")
     if patch_embedding_key_added in obj.tables:
         if not overwrite:
-            raise ValueError(f"Table {patch_embedding_key_added!r} already exists. Use overwrite=True or choose another key.")
+            raise ValueError(
+                f"Table {patch_embedding_key_added!r} already exists. Use overwrite=True or choose another key."
+            )
         if "spatialdata_attrs" in obj.tables[patch_embedding_key_added].uns:
             raise ValueError("Token embeddings cannot replace a linked cell table.")
     n_crops, token_y, token_x, embedding_dim = patch_embeddings.shape
@@ -505,13 +534,17 @@ def _add_virtues_segmentation_outputs_xarray(
     alternatives. Predictions retain the class mapping; no cell labels are added.
     """
     if segmentation_key_added == Layers.SEGMENTATION and Layers.SEGMENTATION in obj:
-        raise ValueError("Canonical segmentation '_segmentation' already exists. Choose a custom segmentation_key_added; overwrite=True cannot replace canonical cells.")
+        raise ValueError(
+            "Canonical segmentation '_segmentation' already exists. Choose a custom segmentation_key_added; overwrite=True cannot replace canonical cells."
+        )
     _check_key_available(obj, segmentation_key_added, overwrite)
     if cell_type_prediction_key_added is not None:
         if cell_type_prediction_key_added in {Layers.SEGMENTATION, segmentation_key_added}:
             raise ValueError("Cell type prediction output must use a distinct noncanonical key.")
         if cell_type_prediction is None or cell_type_prediction.shape != segmentation.shape:
-            raise ValueError("cell_type_prediction must be supplied with the same shape as segmentation when a prediction key is requested.")
+            raise ValueError(
+                "cell_type_prediction must be supplied with the same shape as segmentation when a prediction key is requested."
+            )
         _check_key_available(obj, cell_type_prediction_key_added, overwrite)
 
     if segmentation_key_added == Layers.SEGMENTATION:
@@ -564,7 +597,9 @@ def _add_virtues_segmentation_outputs_spatialdata(
         if cell_type_prediction_key_added == image_key:
             raise ValueError("Cell type predictions cannot replace the source image.")
         if cell_type_prediction is None or cell_type_prediction.shape != segmentation.shape:
-            raise ValueError("cell_type_prediction must be supplied with the same shape as segmentation when a prediction key is requested.")
+            raise ValueError(
+                "cell_type_prediction must be supplied with the same shape as segmentation when a prediction key is requested."
+            )
         destinations.append((cell_type_prediction_key_added, obj.images))
     names = {name.lower() for _, name, _ in obj.gen_elements()}
     for key, collection in destinations:
@@ -592,7 +627,10 @@ def _add_virtues_segmentation_outputs_spatialdata(
     metadata[segmentation_key_added] = dict(attrs)
     if cell_type_prediction_key_added is not None:
         obj.images[cell_type_prediction_key_added] = prediction
-        metadata[cell_type_prediction_key_added] = {**attrs, "cell_type_mapping": {str(k): v for k, v in VIRTUES_CELL_TYPE_MAPPING.items()}}
+        metadata[cell_type_prediction_key_added] = {
+            **attrs,
+            "cell_type_mapping": {str(k): v for k, v in VIRTUES_CELL_TYPE_MAPPING.items()},
+        }
     return obj
 
 
@@ -649,7 +687,9 @@ def _add_virtues_embedding_outputs_spatialdata(
     from ..sd.utils import _process_segmentation
 
     segmentation = _process_segmentation(obj, segmentation_key=segmentation_key)
-    table, rows, cells = _prepare_virtues_spatialdata_cell_table(obj, segmentation_key, table_key, np.unique(segmentation[segmentation > 0]))
+    table, rows, cells = _prepare_virtues_spatialdata_cell_table(
+        obj, segmentation_key, table_key, np.unique(segmentation[segmentation > 0])
+    )
     if key_added in table.obsm:
         if not overwrite:
             raise ValueError(f"Cell embedding {key_added!r} already exists. Use overwrite=True or choose another key.")
@@ -663,7 +703,9 @@ def _add_virtues_embedding_outputs_spatialdata(
     found = positions >= 0
     values[rows[found]] = cell_embeddings[positions[found]]
     table.obsm[key_added] = values
-    table.uns.setdefault("virtues", {}).setdefault("cell_embeddings", {}).setdefault(key_added, {})[segmentation_key] = dict(attrs)
+    table.uns.setdefault("virtues", {}).setdefault("cell_embeddings", {}).setdefault(key_added, {})[
+        segmentation_key
+    ] = dict(attrs)
     if table_key not in obj.tables:
         obj.tables[table_key] = table
     return obj
