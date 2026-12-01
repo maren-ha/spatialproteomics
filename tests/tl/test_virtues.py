@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-import spatialproteomics 
+import spatialproteomics  # noqa: F401 (register xarray accessors)
 from spatialproteomics.constants import Dims, Layers
 from spatialproteomics.tl import virtues_backends as vt
 from spatialproteomics.tl import virtues_utils as vu
@@ -13,10 +13,11 @@ def _image_dataset():
     image = np.arange(3 * 4 * 4, dtype=np.float32).reshape(3, 4, 4)
     image[0, 0, 0] = -5
     return xr.Dataset(
-        {Layers.IMAGE: xr.DataArray(
-            image, 
-            coords=[["A", "B", "C"], np.arange(4), np.arange(4)],
-            dims=[Dims.CHANNELS, Dims.Y, Dims.X]
+        {
+            Layers.IMAGE: xr.DataArray(
+                image,
+                coords=[["A", "B", "C"], np.arange(4), np.arange(4)],
+                dims=[Dims.CHANNELS, Dims.Y, Dims.X]
             )
         }
     )
@@ -347,7 +348,7 @@ def test_virtues_aggregate_patch_embeddings():
     using pixel overlap between token windows and the segmentation mask.
     Segmentation and patch embeddings are contrived to produce a simple, known result.
     Specifically: based on the segmentation, cell 1 receives token values 1.0 and 5.0,
-    and cell 2 receives token values 3.0 and 7.0, so the expected means are 
+    and cell 2 receives token values 3.0 and 7.0, so the expected means are
     cell 1: (1 + 5) / 2 = 3.0; cell 2: (3 + 7) / 2 = 5.0.
     """
     out = _patch_dataset().tl.virtues_aggregate_patch_embeddings()

@@ -10,7 +10,6 @@ from .virtues_utils import (
     VIRTUES_CELL_TYPE_MAPPING,
 )
 
-
 MARKER_METADATA_DIM = "virtues_marker_metadata"
 VIRTUES_MARKERS_DIM = "virtues_markers"
 VIRTUES_MARKER_EMBEDDING_DIM = "virtues_marker_embedding"
@@ -114,7 +113,10 @@ def _validate_virtues_arguments_spatialdata(
     table_key: str = SDLayers.TABLE,
 ) -> None:
     """Validate VirTues mode and output destinations before computation."""
-    from spatialdata._core.validation import check_key_is_case_insensitively_unique, check_valid_name
+    from spatialdata._core.validation import (
+        check_key_is_case_insensitively_unique,
+        check_valid_name,
+    )
 
     # check correct mode
     if mode not in {"segment", "embed_cells"}:
@@ -132,10 +134,10 @@ def _validate_virtues_arguments_spatialdata(
         # cell embeddings are fields within the linked table
         check_valid_name(cell_embedding_key_added)
         if table_key in obj.tables and cell_embedding_key_added in obj.tables[table_key].obsm and not overwrite:
-            raise ValueError(f"Cell embedding {cell_embedding_key_added!r} already exists. Use overwrite=True or choose another key.")    
+            raise ValueError(f"Cell embedding {cell_embedding_key_added!r} already exists. Use overwrite=True or choose another key.")
     if store_patch_embeddings:
         destinations.append((patch_embedding_key_added, obj.tables))
-    
+
     if len(destinations) != len({key for key, _ in destinations}):
         raise ValueError("Requested output keys must be distinct.")
     if any(key == image_key for key, _ in destinations):
@@ -201,10 +203,14 @@ def _prepare_virtues_spatialdata_cell_table(
     from anndata import AnnData
     from spatialdata import join_spatialelement_table
     from spatialdata.models import TableModel, get_table_keys
+
     from ..sd.utils import _process_adata
 
     if table_key not in sdata.tables:
-        from spatialdata._core.validation import check_key_is_case_insensitively_unique, check_valid_name
+        from spatialdata._core.validation import (
+            check_key_is_case_insensitively_unique,
+            check_valid_name,
+        )
 
         check_valid_name(table_key)
         check_key_is_case_insensitively_unique(table_key, {name.lower() for _, name, _ in sdata.gen_elements()})
@@ -538,9 +544,13 @@ def _add_virtues_segmentation_outputs_spatialdata(
     replaced. Metadata and class mappings live in obj.attrs["virtues"]["rasters"].
     No cell table or cell labels are added.
     """
+    from spatialdata._core.validation import (
+        check_key_is_case_insensitively_unique,
+        check_valid_name,
+    )
     from spatialdata.models import Image2DModel, Labels2DModel
-    from spatialdata._core.validation import check_key_is_case_insensitively_unique, check_valid_name
     from spatialdata.transformations import get_transformation
+
     from ..sd.utils import _process_image
 
     image = _process_image(obj, image_key=image_key, data_key=data_key, return_values=False, key_added=None)

@@ -1,6 +1,6 @@
 import inspect
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -9,7 +9,6 @@ from scipy.ndimage import gaussian_filter
 
 from ..base_logger import logger
 from ..constants import Labels
-
 
 ESM_MODEL = "esm2_t30_150M_UR50D"
 PREPROCESSING = "quantile_clipping_log1p_standardization_gaussian_blur"
@@ -49,6 +48,7 @@ def _add_virtues_path(virtues_path=None):
 
 def _load_base_config(virtues_path=None) -> dict:
     import importlib.util
+
     import yaml
 
     if virtues_path is not None:
@@ -129,18 +129,18 @@ def validate_and_normalize_protein_mapping(
     if mapping["protein_id"].isna().any():
         raise ValueError("Protein IDs must be non-empty.")
 
-    mapping["marker_name"] = mapping["marker_name"].astype(str).str.strip() # strip whitespace from marker names
-    mapping["protein_id"] = mapping["protein_id"].astype(str).str.strip() # strip whitespace from protein IDs
+    mapping["marker_name"] = mapping["marker_name"].astype(str).str.strip()  # strip whitespace from marker names
+    mapping["protein_id"] = mapping["protein_id"].astype(str).str.strip()  # strip whitespace from protein IDs
 
     if (mapping["protein_id"] == "").any():
         raise ValueError("Protein IDs must be non-empty.")
-    
+
     if mapping["marker_name"].duplicated().any():
         duplicated = mapping.loc[mapping["marker_name"].duplicated(), "marker_name"].tolist()
         raise ValueError(f"Marker names must be unique: {duplicated}.")
 
     missing_markers = [marker for marker in mapping["marker_name"] if marker not in channels]
-    if missing_markers: # intersect to markers that are both in the channels and in the mapping
+    if missing_markers:  # intersect to markers that are both in the channels and in the mapping
         logger.warning(f"Dropping markers from protein_mapping that are not present in the image channels: {missing_markers}.")
         mapping = mapping[mapping["marker_name"].isin(channels)].copy()
 
@@ -181,7 +181,6 @@ def _download_uniprot_fasta(protein_id: str) -> str:
 def _compute_virtues_marker_embeddings(protein_ids: list[str], device: str = "cuda") -> np.ndarray:
     """Compute ESM priors in the supplied protein order, returning float32 CPU arrays."""
     import torch
-
     from virtues.utils.compute_esm_embeddings import ESMWrapper
 
     esm_model = ESMWrapper(model_name=ESM_MODEL, device=device)
@@ -196,8 +195,8 @@ def _compute_virtues_marker_embeddings(protein_ids: list[str], device: str = "cu
     return embeddings
 
 
-def _resolve_mean_std(mean: Optional[pd.Series], 
-                      std: Optional[pd.Series], 
+def _resolve_mean_std(mean: Optional[pd.Series],
+                      std: Optional[pd.Series],
                       markers: list[str]) -> tuple[np.ndarray, np.ndarray, str]:
     if (mean is None) != (std is None):
         raise ValueError("mean and std must either both be supplied or both be None.")
@@ -488,7 +487,7 @@ def _run_virtues_segmentation(
             )
         kwargs["return_patch_embeddings"] = True
 
-    # on `torch.arange` (vs. `midxs`): The wrapper builds a compact marker embedding matrix 
+    # on `torch.arange` (vs. `midxs`): The wrapper builds a compact marker embedding matrix
     # in mapping order, so channel ids are dense row indices into that compact matrix.
     with torch.inference_mode():
         output = segmentation_model.segment_tissue(
@@ -508,14 +507,14 @@ def _run_virtues_segmentation(
 
     cell_type_prediction = None
     if return_cell_type_prediction:
-        #-------- suppress cell types None and Unknown, following the VirTues tutorial. 
+        # -------- suppress cell types None and Unknown, following the VirTues tutorial.
         suppressed_cell_type_ids = [
             cell_type_id for cell_type_id, cell_type in VIRTUES_CELL_TYPE_MAPPING.items()
             if cell_type in {"None", "Unknown"}
         ]
         semantic_logits = semantic_logits.cpu().clone()
         semantic_logits[suppressed_cell_type_ids, :, :] = float("-inf")
-        #-------- 
+        # --------
         cell_type_prediction = semantic_logits.argmax(0).numpy().astype(np.int16)
 
     attrs = {
@@ -589,9 +588,8 @@ def _run_virtues_cell_embedding(
     if image.shape[1] < tile_size or image.shape[2] < tile_size:
         raise ValueError("VirTues compute_cell_tokens is not well-defined for images smaller than tile_size in v0.1.")
 
-    from virtues.utils.cell_tokens import compute_cell_tokens
-
     import torch
+    from virtues.utils.cell_tokens import compute_cell_tokens
 
     segmentation = torch.as_tensor(segmentation, device="cpu")
     cell_ids, cell_tokens, crop_tokens, indices = compute_cell_tokens(
@@ -676,12 +674,12 @@ def _virtues(
         batch_size = 4 if mode == "segment" else 32
 
     image, preprocessing_attrs = preprocess_for_virtues(
-        image, 
-        mapping, 
-        quantile=quantile, 
-        mean=mean, 
+        image,
+        mapping,
+        quantile=quantile,
+        mean=mean,
         std=std,
-        gaussian_blur=gaussian_blur, 
+        gaussian_blur=gaussian_blur,
         gaussian_blur_sigma=gaussian_blur_sigma,
     )
     new_marker_embeddings = None
@@ -689,33 +687,33 @@ def _virtues(
         marker_embeddings = _compute_virtues_marker_embeddings(mapping["protein_id"].tolist(), device=device)
         new_marker_embeddings = marker_embeddings
     virtues_model, segmentation_model = load_virtues_model(
-        marker_embeddings=marker_embeddings, 
-        model_name=model_name, 
+        marker_embeddings=marker_embeddings,
+        model_name=model_name,
         cache_dir=cache_dir,
-        virtues_path=virtues_path, 
-        device=device, 
+        virtues_path=virtues_path,
+        device=device,
         load_segmentation_head=(mode == "segment"),
     )
     if mode == "segment":
         outputs = _run_virtues_segmentation(
-            image, 
-            segmentation_model, 
-            tile_size=tile_size, 
+            image,
+            segmentation_model,
+            tile_size=tile_size,
             segment_overlap=segment_overlap,
-            batch_size=batch_size, 
+            batch_size=batch_size,
             return_cell_type_prediction=return_cell_type_prediction,
-            return_patch_embeddings=return_patch_embeddings, 
+            return_patch_embeddings=return_patch_embeddings,
             device=device,
         )
     else:
         outputs = _run_virtues_cell_embedding(
-            image, 
-            segmentation, 
-            virtues_model, 
-            tile_size=tile_size, 
+            image,
+            segmentation,
+            virtues_model,
+            tile_size=tile_size,
             cell_crop_stride=cell_crop_stride,
-            batch_size=batch_size, 
-            return_patch_embeddings=return_patch_embeddings, 
+            batch_size=batch_size,
+            return_patch_embeddings=return_patch_embeddings,
             device=device,
         )
     for key in ["segmentation_metadata", "cell_embedding_metadata", "patch_metadata"]:

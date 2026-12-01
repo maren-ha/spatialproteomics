@@ -3,13 +3,13 @@ import pandas as pd
 import pytest
 
 sd = pytest.importorskip("spatialdata")
-from anndata import AnnData
-from spatialdata.models import Image2DModel, Labels2DModel, TableModel
-from spatialdata.transformations import Translation, get_transformation
+from anndata import AnnData  # noqa: E402
+from spatialdata.models import Image2DModel, Labels2DModel, TableModel  # noqa: E402
+from spatialdata.transformations import Translation, get_transformation  # noqa: E402
 
-import spatialproteomics as sp
-from spatialproteomics.tl import virtues_backends as vb
-from spatialproteomics.tl import virtues_utils as vu
+import spatialproteomics as sp  # noqa: E402
+from spatialproteomics.tl import virtues_backends as vb  # noqa: E402
+from spatialproteomics.tl import virtues_utils as vu  # noqa: E402
 
 
 @pytest.fixture
@@ -30,10 +30,10 @@ def sdata():
 @pytest.fixture
 def mapping():
     return vu.validate_and_normalize_protein_mapping(
-        ["A", "B", "C"], 
-        pd.DataFrame({"marker_name": ["C", "A"], "protein_id": ["P1", "P1"]}), 
-        "marker_name", 
-        "protein_id", 
+        ["A", "B", "C"],
+        pd.DataFrame({"marker_name": ["C", "A"], "protein_id": ["P1", "P1"]}),
+        "marker_name",
+        "protein_id",
         "virtues-sp32"
     )
 
@@ -54,10 +54,10 @@ def cell_table(sdata):
     sdata.labels["other"] = sdata.labels["segmentation"].copy(deep=True)
     obs = pd.DataFrame(
         {
-            "instance": [5, 17, 5], 
-            "area": pd.Categorical(["other", "segmentation", "segmentation"]), 
+            "instance": [5, 17, 5],
+            "area": pd.Categorical(["other", "segmentation", "segmentation"]),
             "annotation": pd.Categorical(["keep", "old", "old"])
-        }, 
+        },
         index=["r0", "r1", "r2"]
     )
     return TableModel.parse(
@@ -201,8 +201,8 @@ def test_aggregate_patch_embeddings(sdata, patches):
 def test_project_cell_types(sdata, cell_table):
     """
     Check that majority-vote labels are stored for the selected region, including
-    class 0 and ties, while other regions are unchanged, and that trying to write 
-    cell type labels into the 'instance' column, that links table rows to segmentation cells, 
+    class 0 and ties, while other regions are unchanged, and that trying to write
+    cell type labels into the 'instance' column, that links table rows to segmentation cells,
     raises an error.
     """
     prediction = np.ones((16, 24), dtype=np.int16)
