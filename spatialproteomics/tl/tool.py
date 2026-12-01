@@ -1,5 +1,6 @@
 import copy as cp
-from typing import Callable, List, Optional
+from pathlib import Path
+from typing import Callable, List, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -236,7 +237,7 @@ def mesmer(
 def astir(
     sdata,
     marker_dict: dict,
-    table_key=SDLayers.TABLE,
+    table_key: str = SDLayers.TABLE,
     threshold: float = 0,
     seed: int = 42,
     learning_rate: float = 0.001,
@@ -390,6 +391,524 @@ def spotiflow(
 
     sdata.tables[table_key].obs = obs
 
+    if copy:
+        return sdata
+
+def virtues(
+    sdata,
+    mode: str = "segment",
+    protein_mapping: Optional[pd.DataFrame] = None,
+    marker_col: str = "marker_name",
+    protein_id_col: str = "protein_id",
+    image_key: str = SDLayers.IMAGE,
+    data_key: Optional[str] = None,
+    segmentation_key: str = SDLayers.SEGMENTATION,
+    table_key: str = SDLayers.TABLE,
+    model_name: str = "virtues-sp32",
+    cache_dir: Optional[Union[str, Path]] = None,
+    virtues_path: Optional[Union[str, Path]] = None,
+    quantile: float = 0.99,
+    mean: Optional[pd.Series] = None,
+    std: Optional[pd.Series] = None,
+    gaussian_blur: bool = True,
+    gaussian_blur_sigma: float = 1.0,
+    store_patch_embeddings: bool = False,
+    tile_size: int = 128,
+    segment_overlap: int = 32,
+    cell_crop_stride: int = 42,
+    batch_size: Optional[int] = None,
+    segmentation_key_added: str = SDLayers.SEGMENTATION,
+    cell_type_prediction_key_added: Optional[str] = None,
+    cell_embedding_key_added: str = "_virtues_cell_embeddings",
+    marker_embedding_key_added: str = "_virtues_marker_embeddings",
+    patch_embedding_key_added: str = "_virtues_patch_embeddings",
+    overwrite: bool = False,
+    copy: bool = False,
+    device: str = "cuda",
+):
+    """Run VirTues on SpatialData using the same computation as the xarray accessor.
+
+    Parameters
+    ----------
+    sdata : spatialdata.SpatialData
+        Object containing the source image and, for cell embedding, single-resolution labels.
+    mode : {"segment", "embed_cells"}
+        Produce raster instances or embeddings for the selected segmentation.
+    protein_mapping : pandas.DataFrame
+        Marker-to-UniProt mapping. Mapped channels are selected before loading image pixels.
+    marker_col, protein_id_col : str
+        Mapping column names, defaulting to "marker_name" and "protein_id".
+    image_key : str
+        Source image element, defaulting to "image".
+    data_key : str or None
+        Explicit array path for a multiscale image, for example "scale0/image".
+    segmentation_key, table_key : str
+        Input labels and linked cell table for embed_cells, defaulting to "segmentation" and "table".
+        A missing linked table is created; existing subsets and other regions are preserved.
+    model_name : str
+        VirTues checkpoint identifier, defaulting to "virtues-sp32".
+    cache_dir, virtues_path : str or pathlib.Path or None
+        Checkpoint cache and optional path to the VirTues checkout.
+    quantile : float
+        Per-channel image quantile used for clipping.
+    mean, std : pandas.Series or None
+        Optional marker-indexed normalization statistics; both must be provided together.
+    gaussian_blur : bool
+        Apply Gaussian smoothing before inference, defaulting to True.
+    gaussian_blur_sigma : float
+        Gaussian smoothing sigma, defaulting to 1.0.
+    store_patch_embeddings : bool
+        Store crop-local tokens in a standalone table, defaulting to False.
+    tile_size : int
+        Side length in pixels of each image crop (tile), defaulting to 128. Patch size and token stride are fixed at 8 pixels.
+    segment_overlap : int
+        Overlap parameter in pixels for mode="segment"; defaults to 32. VirTues requests
+        a total crop overlap of 2 * segment_overlap for images whose longest side is at most
+        1500 pixels, and 2 * (segment_overlap + 20) for larger images, including a detection
+        margin. In the latter case, segment_overlap also controls the instance-stitching offset.
+        For tile_size=128 and segment_overlap=32, nominal crop strides are 64 and 24 pixels,
+        respectively. More overlap increases the number of crops and computation.
+    cell_crop_stride : int
+        Nominal stride in pixels between image crops used for cell embedding extraction, defaulting to 42.
+    batch_size : int or None
+        Inference batch size; None uses the shared mode-specific default.
+    segmentation_key_added : str
+        New labels element for segment mode, defaulting to "segmentation".
+        An existing destination always errors, even with overwrite=True.
+    cell_type_prediction_key_added : str or None
+        Optional one-channel pixel-class image. None stores no predictions.
+        These predictions precede assignment to instance cells; projection is explicit.
+    cell_embedding_key_added : str
+        Target .obsm field in the linked table, defaulting to "_virtues_cell_embeddings".
+    marker_embedding_key_added : str
+        Standalone ESM-prior table, defaulting to "_virtues_marker_embeddings".
+    patch_embedding_key_added : str
+        Standalone table for float16 patch embeddings, crop origins and source-grid metadata.
+    overwrite : bool
+        Replace predictions/token outputs or selected-region cell embeddings when True.
+        Always recompute ESM priors when True; otherwise compatible stored priors are reused.
+        Never replace an existing segmentation or the source image.
+    copy : bool
+        Operate on a deep copy and return it when True; otherwise modify in place.
+    device : str
+        Execution device; the shared workflow currently requires "cuda".
+
+    Returns
+    -------
+    spatialdata.SpatialData or None
+        Updated copy when copy=True; None when modifying the supplied object.
+
+    Notes
+    -----
+    Image crops (also called tiles) are the model input windows, usually 128 x 128 pixels.
+    Each crop contains 8 x 8 pixel patches, represented by spatial token/patch embeddings.
+    Native segmentation creates no cell table, unlike canonical xarray segmentation.
+    Cell type projection is explicit; later cell-level operations may create a linked table.
+    Raster metadata lives in sdata.attrs["virtues"]["rasters"][element_key]; priors and tokens are standalone tables.
+    Input labels must be single-resolution and match the image's shape and affine transforms
+    in every directly shared coordinate system, with at least one shared system.
+
+    Examples
+    --------
+    >>> sp.tl.virtues(sdata, protein_mapping=mapping, cell_type_prediction_key_added="prediction")
+    >>> sp.tl.project_virtues_cell_types_to_existing_segmentation(sdata, cell_type_prediction_key="prediction")
+    """
+    from .virtues_utils import _virtues, validate_and_normalize_protein_mapping
+    from .virtues_backends import (
+        _validate_virtues_arguments_spatialdata,
+        _get_stored_virtues_marker_embeddings_spatialdata, 
+        _get_virtues_spatialdata_grid,
+        _virtues_spatialdata_grids_match,
+        _prepare_virtues_spatialdata_cell_table, 
+        _add_marker_embeddings_spatialdata, 
+        _add_patch_embeddings_spatialdata,
+        _add_virtues_segmentation_outputs_spatialdata, 
+        _add_virtues_embedding_outputs_spatialdata,
+    )
+
+    if copy:
+        sdata = cp.deepcopy(sdata)
+    
+    _validate_virtues_arguments_spatialdata(
+        sdata,
+        mode,
+        image_key,
+        store_patch_embeddings,
+        segmentation_key_added,
+        cell_type_prediction_key_added,
+        cell_embedding_key_added,
+        marker_embedding_key_added,
+        patch_embedding_key_added,
+        overwrite,
+        segmentation_key=segmentation_key,
+        table_key=table_key,
+    )
+
+    # get the image and its grid
+    image = _process_image(
+        sdata, 
+        image_key=image_key, 
+        data_key=data_key, 
+        return_values=False, 
+        key_added=None
+    )
+    image_grid = _get_virtues_spatialdata_grid(image)
+
+    # validate the protein mapping and get the marker embeddings
+    mapping = validate_and_normalize_protein_mapping(
+        image.coords["c"].values.astype(str).tolist(), 
+        protein_mapping, 
+        marker_col, 
+        protein_id_col, 
+        model_name
+    )
+    marker_embeddings = _get_stored_virtues_marker_embeddings_spatialdata(
+        sdata, 
+        mapping, 
+        marker_embedding_key_added, 
+        overwrite=overwrite
+    )
+
+    # to embed cells, we need an existing segmentation aligned with the image:
+    segmentation = None
+    if mode == "embed_cells":
+        label_grid = _get_virtues_spatialdata_grid(sdata.labels[segmentation_key])
+        if not _virtues_spatialdata_grids_match(image_grid, label_grid):
+            raise ValueError(
+                "Image and segmentation must occupy the same pixel grid in every shared coordinate system."
+            )
+        segmentation = _process_segmentation(sdata, segmentation_key=segmentation_key)
+        if table_key in sdata.tables: # check that the cell table is compatible with the segmentation
+            _prepare_virtues_spatialdata_cell_table(
+                sdata, 
+                segmentation_key, 
+                table_key, 
+                np.unique(segmentation[segmentation > 0])
+            )
+
+    image_values = image.sel(c=mapping["marker_name"].tolist()).values
+
+    result = _virtues(
+        image_values, 
+        mapping, 
+        mode=mode, 
+        segmentation=segmentation, 
+        marker_embeddings=marker_embeddings,
+        model_name=model_name, 
+        cache_dir=cache_dir, 
+        virtues_path=virtues_path, 
+        quantile=quantile,
+        mean=mean, 
+        std=std, 
+        gaussian_blur=gaussian_blur, 
+        gaussian_blur_sigma=gaussian_blur_sigma,
+        tile_size=tile_size, 
+        segment_overlap=segment_overlap, 
+        cell_crop_stride=cell_crop_stride, 
+        batch_size=batch_size,
+        return_cell_type_prediction=(mode == "segment" and cell_type_prediction_key_added is not None),
+        return_patch_embeddings=store_patch_embeddings, 
+        device=device,
+    )
+    outputs = result["outputs"]
+    if result["new_marker_embeddings"] is not None:
+        _add_marker_embeddings_spatialdata(
+            sdata, 
+            result["new_marker_embeddings"], 
+            mapping, 
+            marker_embedding_key_added, 
+            overwrite=overwrite
+        )
+    if mode == "segment":
+        attrs = {
+            **outputs["segmentation_metadata"], # ='insert all entries from this dict here' 
+            "image_key": image_key, 
+            "data_key": data_key
+        }
+        _add_virtues_segmentation_outputs_spatialdata(
+            sdata, 
+            outputs["segmentation"], 
+            outputs["cell_type_prediction"], 
+            segmentation_key_added, 
+            cell_type_prediction_key_added, 
+            attrs, 
+            overwrite=overwrite, 
+            image_key=image_key, 
+            data_key=data_key
+        )
+    else:
+        attrs = {
+            **outputs["cell_embedding_metadata"], 
+            "image_key": image_key, 
+            "data_key": data_key, 
+            "segmentation_key": segmentation_key
+        }
+        _add_virtues_embedding_outputs_spatialdata(
+            sdata, 
+            outputs["cell_ids"], 
+            outputs["cell_embeddings"], 
+            cell_embedding_key_added, 
+            attrs, 
+            overwrite=overwrite, 
+            segmentation_key=segmentation_key, 
+            table_key=table_key
+        )
+    if store_patch_embeddings:
+        attrs = {
+            **outputs["patch_metadata"], 
+            "image_key": image_key, 
+            "data_key": data_key, 
+            "source_grid": image_grid
+        }
+        _add_patch_embeddings_spatialdata(
+            sdata, 
+            outputs["patch_embeddings"], 
+            outputs["crop_coords_yx"], 
+            patch_embedding_key_added, 
+            attrs=attrs, 
+            overwrite=overwrite
+        )
+    if copy:
+        return sdata
+
+
+def virtues_aggregate_patch_embeddings(
+    sdata,
+    patch_embedding_key: str = "_virtues_patch_embeddings",
+    segmentation_key: str = SDLayers.SEGMENTATION,
+    table_key: str = SDLayers.TABLE,
+    key_added: str = "_virtues_cell_embeddings",
+    overwrite: bool = False,
+    copy: bool = False,
+):
+    """Aggregate stored VirTues patch embeddings into cell embeddings without inference.
+
+    Parameters
+    ----------
+    sdata : spatialdata.SpatialData
+        Object containing the standalone token table and single-resolution raster labels.
+    patch_embedding_key : str
+        Standalone table containing crop-local patch embeddings and their metadata.
+    segmentation_key, table_key : str
+        Labels and target linked table. A missing table is created; existing subsets and other regions are preserved.
+    key_added : str
+        Float32 .obsm output field, defaulting to "_virtues_cell_embeddings".
+    overwrite : bool
+        Replace selected-region embeddings in an existing field with compatible width when True.
+    copy : bool
+        Return an updated deep copy when True, otherwise modify in place and return None.
+
+    Returns
+    -------
+    spatialdata.SpatialData or None
+        Updated copy when copy=True, otherwise None.
+
+    Notes
+    -----
+    Each token contributes to every overlapping cell, weighted by the number of overlapping pixels.
+    Overlapping crops retain separate contributions; cells without overlapping tokens receive NaN.
+    Patch size and token stride are fixed at 8 pixels. Crop origins specify actual positions;
+    stored crop stride and overlap describe nominal geometry.
+
+    Labels must be single-resolution and match the saved source grid in shape and affine transforms
+    in every directly shared coordinate system, with at least one shared system.
+    Complete crops may be reordered or filtered; incomplete grids and duplicate positions raise.
+
+    Examples
+    --------
+    >>> sp.tl.virtues_aggregate_patch_embeddings(sdata, segmentation_key="external_cells")
+    """
+    from .virtues_utils import TOKEN_PATCH_SIZE_PX, _virtues_aggregate_patch_embeddings
+    from .virtues_backends import (
+        _get_virtues_spatialdata_grid, 
+        _virtues_spatialdata_grids_match,
+        _prepare_virtues_spatialdata_cell_table, 
+        _add_virtues_embedding_outputs_spatialdata,
+    )
+
+    if copy:
+        sdata = cp.deepcopy(sdata)
+
+    # get token table and validate its grid against the segmentation
+    tokens = _process_adata(sdata, table_key=patch_embedding_key)
+    metadata = tokens.uns.get("virtues", {})
+    source_grid = metadata["source_grid"]
+    label_grid = _get_virtues_spatialdata_grid(sdata.labels[segmentation_key])
+    if not _virtues_spatialdata_grids_match(source_grid, label_grid):
+        raise ValueError("Token source and segmentation must occupy the same pixel grid in every shared coordinate system.")
+
+    # check that the stored token geometry is compatible with the fixed 8-pixel VirTues token size
+    tile_size = metadata["tile_size_px"]
+    if not isinstance(tile_size, (int, np.integer)) or tile_size <= 0 or tile_size % TOKEN_PATCH_SIZE_PX:
+        raise ValueError("Stored tile size must be a positive multiple of the fixed 8-pixel token size.")
+    if metadata["token_patch_size_px"] != TOKEN_PATCH_SIZE_PX or metadata["token_stride_px"] != TOKEN_PATCH_SIZE_PX:
+        raise ValueError("Stored token geometry must match the fixed 8-pixel VirTues token size and stride.")
+
+    # check that the token table contains valid indices within each crop and complete grids for each retained crop
+    indices = tokens.obs[["crop_id", "token_y", "token_x"]].to_numpy()
+    if not np.issubdtype(indices.dtype, np.number) or not np.isfinite(indices).all() or np.any(indices < 0) or not np.array_equal(indices, np.rint(indices)):
+        raise ValueError("Token indices must be finite non-negative integers.")
+    indices = indices.astype(np.int64)
+    origins = np.asarray(metadata["crop_coords_yx"])
+    tokens_per_side = tile_size // TOKEN_PATCH_SIZE_PX
+    crop_ids, counts = np.unique(indices[:, 0], return_counts=True)
+    if np.any(counts != tokens_per_side ** 2) or len(np.unique(indices, axis=0)) != len(indices):
+        raise ValueError("Each retained crop must contain one complete token grid without duplicate positions.")
+
+    # create a dense 4D array of shape (n_crops, tokens_per_side, tokens_per_side, n_vars) and fill it with the token values
+    grids = np.empty((len(crop_ids), tokens_per_side, tokens_per_side, tokens.n_vars), dtype=tokens.X.dtype)
+    for out_idx, crop_id in enumerate(crop_ids):
+        rows = np.flatnonzero(indices[:, 0] == crop_id)
+        grids[out_idx, indices[rows, 1], indices[rows, 2]] = tokens.X[rows]
+
+    # prepare the segmentation and cell table for aggregation
+    segmentation = _process_segmentation(sdata, segmentation_key=segmentation_key)
+    table, _, cells = _prepare_virtues_spatialdata_cell_table(
+        sdata, 
+        segmentation_key, 
+        table_key, 
+        np.unique(segmentation[segmentation > 0])
+    )
+
+    if key_added in table.obsm and not overwrite:
+        raise ValueError(f"Cell embedding {key_added!r} already exists. Use overwrite=True or choose another key.")
+
+    # aggregate the crop-local token grids into cell embeddings, weighted by pixel overlap    
+    values = _virtues_aggregate_patch_embeddings(
+        grids, 
+        origins[crop_ids], 
+        segmentation, 
+        cells, 
+        tile_size
+    )
+    attrs = {
+        "source": f"aggregate:{metadata.get('source', 'unknown')}", 
+        "patch_embedding_key": patch_embedding_key, 
+        "segmentation_key": segmentation_key
+    }
+    _add_virtues_embedding_outputs_spatialdata(
+        sdata, 
+        cells, 
+        values, 
+        key_added, 
+        attrs, 
+        overwrite=overwrite, 
+        segmentation_key=segmentation_key, 
+        table_key=table_key
+    )
+    if copy:
+        return sdata
+
+
+def project_virtues_cell_types_to_existing_segmentation(
+    sdata,
+    cell_type_prediction_key: str = "_virtues_cell_type_prediction",
+    segmentation_key: str = SDLayers.SEGMENTATION,
+    table_key: str = SDLayers.TABLE,
+    cell_type_label_key_added: str = "_virtues_cell_type",
+    overwrite: bool = False,
+    copy: bool = False,
+):
+    """Project pixel-wise VirTues predictions onto existing segmentation cells.
+
+    Parameters
+    ----------
+    sdata : spatialdata.SpatialData
+        Object containing the prediction image and single-resolution raster labels.
+    cell_type_prediction_key : str
+        Key of the stored single-channel pixel-wise VirTues class predictions.
+    segmentation_key, table_key : str
+        Labels and linked table. A missing table is created; existing subsets and other regions are preserved.
+    cell_type_label_key_added : str
+        Output .obs column. Native region/instance columns cannot be replaced.
+    overwrite : bool
+        Replace selected-region labels in an existing column when True, preserving other rows.
+    copy : bool
+        Return an updated deep copy when True; otherwise modify in place and return None.
+
+    Returns
+    -------
+    spatialdata.SpatialData or None
+        Updated copy when copy=True, otherwise None.
+
+    Notes
+    -----
+    Use pixel-wise class predictions before they are assigned to VirTues instances.
+    Within each target cell, take the majority vote over all supplied class IDs, including 0;
+    ties select the lowest class ID.
+
+    Both inputs must be single-resolution and match in shape and affine transforms in every
+    directly shared coordinate system, with at least one shared system.
+
+    Examples
+    --------
+    >>> sp.tl.project_virtues_cell_types_to_existing_segmentation(sdata, cell_type_prediction_key="prediction")
+    """
+    from spatialdata.models import get_table_keys
+    from .virtues_backends import _get_virtues_spatialdata_grid, _virtues_spatialdata_grids_match, _prepare_virtues_spatialdata_cell_table
+    from .virtues_utils import _project_virtues_cell_types_to_segmentation
+
+    if copy:
+        sdata = cp.deepcopy(sdata)
+
+    # get the prediction image and check that it is a single channel
+    prediction = _process_image(
+        sdata, 
+        image_key=cell_type_prediction_key, 
+        return_values=False, 
+        key_added=None
+    )
+    if prediction.sizes["c"] != 1:
+        raise ValueError("VirTues cell type predictions must be a single-channel image.")
+
+    # get prediction and label grid and check that they are compatible
+    prediction_grid = _get_virtues_spatialdata_grid(prediction)
+    label_grid = _get_virtues_spatialdata_grid(sdata.labels[segmentation_key])
+    if not _virtues_spatialdata_grids_match(prediction_grid, label_grid):
+        raise ValueError("Prediction and segmentation must occupy the same pixel grid in every shared coordinate system.")
+
+    # get the segmentation and prepare the cell table
+    segmentation = _process_segmentation(sdata, segmentation_key=segmentation_key)
+    table, rows, cells = _prepare_virtues_spatialdata_cell_table(
+        sdata, 
+        segmentation_key, 
+        table_key, 
+        np.unique(segmentation[segmentation > 0])
+    )
+
+    # check that the cell type label key is valid and does not replace native table linkage columns
+    _, region_key, instance_key = get_table_keys(table)
+    if not isinstance(cell_type_label_key_added, str) or not cell_type_label_key_added:
+        raise ValueError("Cell type output key must be a non-empty string.")
+    if cell_type_label_key_added in {region_key, instance_key}:
+        raise ValueError("Cell type output cannot replace native table linkage columns.")
+    if cell_type_label_key_added in table.obs and not overwrite:
+        raise ValueError(
+            f"Cell type column {cell_type_label_key_added!r} already exists." 
+            f" Use overwrite=True or choose another key."
+        )
+    
+    # project
+    names = _project_virtues_cell_types_to_segmentation(
+        prediction.values[0], 
+        segmentation, cells
+    )
+
+    # prepare and add the new column to the table
+    series = table.obs.get(
+        cell_type_label_key_added, 
+        pd.Series(index=table.obs_names, dtype=object)
+    )
+    categories = series.cat.categories if isinstance(series.dtype, pd.CategoricalDtype) else pd.Index(series.dropna().unique())
+    values = pd.Categorical(
+        series, 
+        categories=categories.union(pd.Index(names).unique(), sort=False), 
+        ordered=False
+    )
+    values[rows] = names
+    table.obs[cell_type_label_key_added] = values
+    if table_key not in sdata.tables:
+        sdata.tables[table_key] = table
     if copy:
         return sdata
 
@@ -870,14 +1389,14 @@ class ToolAccessor:
         store_patch_embeddings: bool = False,
         tile_size: int = 128,
         segment_overlap: int = 32,
-        cell_token_stride: int = 42,
+        cell_crop_stride: int = 42,
         batch_size=None,
         segmentation_key_added: str = Layers.SEGMENTATION,
         cell_type_prediction_key_added: Optional[str] = None,
         cell_embedding_key_added: str = "_virtues_cell_embeddings",
         marker_embedding_key_added: str = "_virtues_marker_embeddings",
         patch_embedding_key_added: str = "_virtues_patch_embeddings",
-        patch_coord_key_added: str = "_virtues_patch_coords",
+        crop_coord_key_added: str = "_virtues_crop_coords",
         overwrite: bool = False,
         device: str = "cuda",
     ) -> xr.Dataset:
@@ -916,7 +1435,7 @@ class ToolAccessor:
         store_patch_embeddings : bool, optional
             If True, store patch embeddings and top-left crop coordinates.
         tile_size : int, optional
-            VirTues tile size.
+            Side length in pixels of each image crop (tile), defaulting to 128. Patch size and token stride are fixed at 8 pixels.
         segment_overlap : int, optional
             Overlap parameter in pixels for mode="segment"; defaults to 32. VirTues requests
             a total crop overlap of 2 * segment_overlap for images whose longest side is at most
@@ -924,8 +1443,8 @@ class ToolAccessor:
             margin. In the latter case, segment_overlap also controls the instance-stitching offset.
             For tile_size=128 and segment_overlap=32, nominal crop strides are 64 and 24 pixels,
             respectively. More overlap increases the number of crops and computation.
-        cell_token_stride : int, optional
-            Crop stride used for cell embedding extraction.
+        cell_crop_stride : int, optional
+            Nominal stride in pixels between image crops used for cell embedding extraction, defaulting to 42.
         batch_size : int, optional
             Batch size for segmentation or chunk size for cell embedding extraction.
         segmentation_key_added : str, optional
@@ -941,8 +1460,8 @@ class ToolAccessor:
             Key for marker embeddings.
         patch_embedding_key_added : str, optional
             Key for optional patch embeddings.
-        patch_coord_key_added : str, optional
-            Key for optional patch coordinates.
+        crop_coord_key_added : str, optional
+            Key for optional crop top-left pixel (y, x) coordinates, one pair per crop.
         overwrite : bool, optional
             If True, overwrite custom output layers. An existing canonical segmentation cannot be replaced.
             Stored ESM marker priors are always recomputed and replaced when True, even if their metadata matches.
@@ -958,6 +1477,8 @@ class ToolAccessor:
 
         Notes
         -----
+        Image crops (also called tiles) are the model input windows, usually 128 x 128 pixels.
+        Each crop contains 8 x 8 pixel patches, represented by spatial token/patch embeddings.
         UniProt IDs must be supplied explicitly in ``protein_mapping``. Optional VirTues dependencies
         are imported only when this method is called.
 
@@ -969,22 +1490,23 @@ class ToolAccessor:
         segmentation, cell IDs, or observations, and does not establish cells when no canonical segmentation
         exists. An existing custom output can be replaced with overwrite=True.
 
-        Pixel-wise cell type predictions are stored only when cell_type_prediction_key_added is supplied. Segmentation never
-        automatically adds cell type annotations. Cell embedding extraction always uses canonical cells.
+        Pixel-wise cell type predictions are stored only when cell_type_prediction_key_added is supplied. 
+        Segmentation never automatically adds cell type annotations. 
+        Cell embedding extraction always uses canonical cells.
         """
         from .virtues_utils import _virtues, validate_and_normalize_protein_mapping
         from .virtues_backends import (
-            _get_stored_virtues_marker_embeddings,
+            _get_stored_virtues_marker_embeddings_xarray,
             _get_virtues_canonical_segmentation,
-            _validate_virtues_arguments,
-            add_marker_embeddings,
-            add_virtues_segmentation_outputs,
-            add_virtues_embedding_outputs,
-            add_patch_embeddings,
+            _validate_virtues_arguments_xarray,
+            _add_marker_embeddings_xarray,
+            _add_virtues_segmentation_outputs_xarray,
+            _add_virtues_embedding_outputs_xarray,
+            _add_patch_embeddings_xarray,
         )
 
         obj = self._obj
-        _validate_virtues_arguments(
+        _validate_virtues_arguments_xarray(
             obj, 
             mode, 
             image_key, 
@@ -994,7 +1516,7 @@ class ToolAccessor:
             cell_embedding_key_added, 
             marker_embedding_key_added, 
             patch_embedding_key_added, 
-            patch_coord_key_added, 
+            crop_coord_key_added, 
             overwrite,
         )
         channels = obj.coords[Dims.CHANNELS].values.astype(str).tolist()
@@ -1005,7 +1527,7 @@ class ToolAccessor:
             protein_id_col, 
             model_name
         )
-        marker_embeddings = _get_stored_virtues_marker_embeddings(
+        marker_embeddings = _get_stored_virtues_marker_embeddings_xarray(
             obj, 
             mapping, 
             marker_embedding_key_added, 
@@ -1031,7 +1553,7 @@ class ToolAccessor:
             gaussian_blur_sigma=gaussian_blur_sigma,
             tile_size=tile_size, 
             segment_overlap=segment_overlap, 
-            cell_token_stride=cell_token_stride,
+            cell_crop_stride=cell_crop_stride,
             batch_size=batch_size, 
             return_cell_type_prediction=(mode == "segment" and cell_type_prediction_key_added is not None),
             return_patch_embeddings=store_patch_embeddings, 
@@ -1040,7 +1562,7 @@ class ToolAccessor:
         outputs = result["outputs"]
 
         if result["new_marker_embeddings"] is not None:
-            obj = add_marker_embeddings(
+            obj = _add_marker_embeddings_xarray(
                 obj, 
                 result["new_marker_embeddings"], 
                 mapping, 
@@ -1053,7 +1575,7 @@ class ToolAccessor:
                 **outputs["segmentation_metadata"], 
                 "image_key": image_key
             }
-            obj = add_virtues_segmentation_outputs(
+            obj = _add_virtues_segmentation_outputs_xarray(
                 obj, 
                 outputs["segmentation"], 
                 outputs["cell_type_prediction"], 
@@ -1068,7 +1590,7 @@ class ToolAccessor:
                 "image_key": image_key, 
                 "segmentation_key_used": Layers.SEGMENTATION
             }
-            obj = add_virtues_embedding_outputs(
+            obj = _add_virtues_embedding_outputs_xarray(
                 obj, 
                 outputs["cell_ids"], 
                 outputs["cell_embeddings"], 
@@ -1082,12 +1604,12 @@ class ToolAccessor:
                 **outputs["patch_metadata"], 
                 "image_key": image_key
             }
-            obj = add_patch_embeddings(
+            obj = _add_patch_embeddings_xarray(
                 obj, 
                 outputs["patch_embeddings"], 
-                outputs["patch_coords_yx"], 
+                outputs["crop_coords_yx"], 
                 patch_embedding_key_added,
-                patch_coord_key_added, 
+                crop_coord_key_added, 
                 attrs, 
                 overwrite=overwrite,
             )
@@ -1096,21 +1618,19 @@ class ToolAccessor:
     def virtues_aggregate_patch_embeddings(
         self,
         patch_embedding_key: str = "_virtues_patch_embeddings",
-        patch_coord_key: str = "_virtues_patch_coords",
+        crop_coord_key: str = "_virtues_crop_coords",
         key_added: str = "_virtues_cell_embeddings",
         overwrite: bool = False,
     ) -> xr.Dataset:
         """
-        Aggregate stored VirTues patch embeddings into cell embeddings. Follows the logic of the VirTues tutorials, 
-        where patch embeddings are assigned to segmented cells based on a weighted average 
-        with weights determined according to the number of pixels of the patch that overlap with the cell.
+        Aggregate stored VirTues patch embeddings into cell embeddings without inference.
 
         Parameters
         ----------
         patch_embedding_key : str, optional
             The key of the stored patch embeddings.
-        patch_coord_key : str, optional
-            The key of the stored patch top-left coordinates.
+        crop_coord_key : str, optional
+            The key of the stored crop top-left pixel (y, x) coordinates, one pair per crop.
         key_added : str, optional
             The key under which aggregated embeddings of canonical "_segmentation" cells will be stored.
         overwrite : bool, optional
@@ -1124,47 +1644,40 @@ class ToolAccessor:
 
         Notes
         -----
-        Aggregation always targets canonical "_segmentation" cells; alternate masks do not define cells.
         Each token contributes to every overlapping cell, weighted by the number of overlapping pixels.
+        Overlapping crops retain separate contributions; cells without overlapping tokens receive NaN.
+        Patch size and token stride are fixed at 8 pixels. Crop origins specify actual positions;
+        stored crop stride and overlap describe nominal geometry.
+
+        Aggregation always targets canonical "_segmentation" cells; alternate masks do not define cells.
         """
         from .virtues_utils import TOKEN_PATCH_SIZE_PX, _virtues_aggregate_patch_embeddings
         from .virtues_backends import (
-            VIRTUES_PATCHES_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM, YX_DIM,
+            VIRTUES_CROPS_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM, YX_DIM,
             _check_key_available,
             _get_virtues_canonical_segmentation,
-            add_virtues_embedding_outputs,
+            _add_virtues_embedding_outputs_xarray,
         )
 
         obj = self._obj
 
-        for key in [patch_embedding_key, patch_coord_key]:
-            if key not in obj:
-                raise KeyError(f"Layer {key!r} not found.")
+        # check output key; validate that output key is not canonical segmentation
         _check_key_available(obj, key_added, overwrite)
         if key_added == Layers.SEGMENTATION:
             raise ValueError("Cell embeddings cannot replace canonical segmentation.")
 
+        # get segmentation
         segmentation, cells = _get_virtues_canonical_segmentation(obj)
 
         # get patch embeddings and coordinates and validate their dimensions and attributes
         patch_da = obj[patch_embedding_key]
-        coords_da = obj[patch_coord_key]
-        if patch_da.dims != (VIRTUES_PATCHES_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM):
+        coords_da = obj[crop_coord_key]
+        if patch_da.dims != (VIRTUES_CROPS_DIM, TOKEN_Y_DIM, TOKEN_X_DIM, VIRTUES_EMBEDDING_DIM):
             raise ValueError("Patch embeddings must use crop, token_y, token_x, and embedding dimensions.")
-        if coords_da.dims != (VIRTUES_PATCHES_DIM, YX_DIM) or coords_da.coords[YX_DIM].values.tolist() != ["y", "x"]:
-            raise ValueError("Patch coordinates must use [crop, yx] dimensions in top-left (y, x) order.")
+        if coords_da.dims != (VIRTUES_CROPS_DIM, YX_DIM) or coords_da.coords[YX_DIM].values.tolist() != ["y", "x"]:
+            raise ValueError("Crop coordinates must use [crop, yx] dimensions in top-left (y, x) order.")
         if coords_da.attrs.get("paired_embedding_key", patch_embedding_key) != patch_embedding_key:
-            raise ValueError("Patch coordinates are paired with a different embedding key.")
-
-        required_attrs = [
-            "tile_size_px",
-            "token_patch_size_px",
-            "token_stride_px",
-        ]
-        missing_attrs = [attr for attr in required_attrs if attr not in patch_da.attrs]
-        if missing_attrs:
-            raise ValueError(f"Patch embeddings are missing required attrs: {missing_attrs}.")
-
+            raise ValueError("Crop coordinates are paired with a different embedding key.")
         if patch_da.attrs["token_patch_size_px"] != TOKEN_PATCH_SIZE_PX or patch_da.attrs["token_stride_px"] != TOKEN_PATCH_SIZE_PX:
             raise ValueError("Stored token geometry must match the fixed 8-pixel VirTues token size and stride.")
 
@@ -1178,10 +1691,10 @@ class ToolAccessor:
         attrs = {
             "source": f"aggregate:{patch_da.attrs.get('source', 'unknown')}",
             "patch_embedding_key": patch_embedding_key,
-            "patch_coord_key": patch_coord_key,
+            "crop_coord_key": crop_coord_key,
             "segmentation_key": Layers.SEGMENTATION,
         }
-        return add_virtues_embedding_outputs(
+        return _add_virtues_embedding_outputs_xarray(
             obj, 
             cells, 
             values, 
@@ -1197,7 +1710,7 @@ class ToolAccessor:
         overwrite: bool = False,
     ) -> xr.Dataset:
         """
-        Project VirTues cell type predictions onto an existing segmentation.
+        Project pixel-wise VirTues predictions onto existing segmentation cells.
 
         Parameters
         ----------
@@ -1216,23 +1729,24 @@ class ToolAccessor:
 
         Notes
         -----
-        Projection is explicit and always targets canonical "_segmentation" cells. To annotate another
-        segmentation population, first make that segmentation canonical in a separate object.
-        For each existing cell, the assigned VirTues cell type is the most frequent value of
-        the layer selected by ``cell_type_prediction_key`` under that cell's segmentation mask. Use the pixel-wise predictions rather
-        than a mask already assigned to VirTues cells. All supplied class IDs participate, including 0
-        if present. Ties follow ``np.bincount(...).argmax()``
-        and therefore choose the lowest tied integer cell type ID.
+        Use pixel-wise class predictions before they are assigned to VirTues instances.
+        Within each target cell, take the majority vote over all supplied class IDs, including 0;
+        ties select the lowest class ID.
+
+        Projection always targets canonical "_segmentation" cells. To annotate another segmentation
+        population, first make that segmentation canonical in a separate object.
         """
         from .virtues_backends import _get_virtues_canonical_segmentation
         from .virtues_utils import _project_virtues_cell_types_to_segmentation
 
         obj = self._obj
-        if cell_type_prediction_key not in obj:
-            raise KeyError(f"Layer {cell_type_prediction_key!r} not found.")
+
+        # get the prediction layer and check its dimensions
         prediction_da = obj[cell_type_prediction_key]
         if prediction_da.dims != (Dims.Y, Dims.X):
             raise ValueError("Cell type predictions must have dimensions ['y', 'x'].")
+
+        # get canonical segmentation and existing label layer; check for existing columns and overwrite flag
         segmentation, cells = _get_virtues_canonical_segmentation(obj)
         if Layers.LA_LAYERS in obj:
             existing = obj[Layers.LA_LAYERS].to_pandas()
@@ -1240,6 +1754,8 @@ class ToolAccessor:
                 raise ValueError(f"Label layer column {cell_type_label_key_added} already exists.")
         else:
             existing = pd.DataFrame(index=cells)
+
+        # project pixel-wise predictions to cell types and add to label layer
         cell_types = _project_virtues_cell_types_to_segmentation(prediction_da.values, segmentation, cells)
         existing[cell_type_label_key_added] = pd.Series(cell_types, index=cells)
         if Layers.LA_LAYERS in obj:

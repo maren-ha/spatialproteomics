@@ -1,4 +1,4 @@
-from .tool import ToolAccessor, astir, cellpose, instanseg, spotiflow, stardist
+from .tool import ToolAccessor, astir, cellpose, instanseg, spotiflow, stardist, virtues, virtues_aggregate_patch_embeddings, project_virtues_cell_types_to_existing_segmentation
 
 __all__ = [
     "ToolAccessor",
@@ -7,4 +7,7 @@ __all__ = [
     "instanseg",
     "astir",
     "spotiflow",
+    "virtues",
+    "virtues_aggregate_patch_embeddings",
+    "project_virtues_cell_types_to_existing_segmentation",
 ]
