@@ -251,13 +251,13 @@ def preprocess_for_virtues(
     standardized, and optionally blurred. If ``mean`` and ``std`` are not supplied, image-level
     values are used with a warning. Negative values are set to zero by the clipping step.
     Clipping, log1p and standardization use float32 PyTorch tensors on CPU, in line with spora.
-    For standardization, the denominator is the standard deviation plus 1e-8. 
+    For standardization, the denominator is the standard deviation plus 1e-8.
     The result is returned as a float32 NumPy array.
     """
     if not 0 <= quantile <= 1:
         raise ValueError("quantile must be a finite value between 0 and 1.")
 
-    import torch # needed for Gaussian blur in line with the spora implementation
+    import torch  # needed for Gaussian blur in line with the spora implementation
 
     markers = mapping["marker_name"].tolist()
     protein_ids = mapping["protein_id"].tolist()
@@ -270,14 +270,14 @@ def preprocess_for_virtues(
     quantiles = np.quantile(image, quantile, axis=(1, 2)).astype(np.float32)
     if np.any(~np.isfinite(quantiles)) or np.any(quantiles < 0):
         raise ValueError("Computed image-level VirTues quantiles must be finite and non-negative.")
-    
+
     # clip the same way as in spora, using torch operations
     image_t = torch.from_numpy(image)
     upper_t = torch.from_numpy(quantiles)[:, None, None]
     lower_t = torch.zeros_like(upper_t)
     image_t = torch.clamp(image_t, min=lower_t, max=upper_t)
 
-    # log1p transform, also using torch 
+    # log1p transform, also using torch
     image_t = torch.log1p(image_t)
 
     # get and validate mean/std, using either dataset-level or image-level
@@ -303,6 +303,7 @@ def preprocess_for_virtues(
     # apply Gaussian blur if requested, using the spora torch version
     if gaussian_blur:
         from torchvision.transforms import v2
+
         image_t = v2.GaussianBlur(kernel_size=3, sigma=gaussian_blur_sigma)(image_t)
 
     image = image_t.numpy()
