@@ -5,7 +5,6 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-from scipy.ndimage import gaussian_filter
 
 from ..base_logger import logger
 from ..constants import Labels
@@ -207,8 +206,8 @@ def _resolve_mean_std(
     if not isinstance(mean, pd.Series) or not isinstance(std, pd.Series):
         raise TypeError("mean and std must be pandas Series indexed by marker name.")
 
-    mean_series = mean.loc[markers].astype(float)
-    std_series = std.loc[markers].astype(float)
+    mean_series = mean.loc[markers].astype(np.float32)
+    std_series = std.loc[markers].astype(np.float32)
     return mean_series.to_numpy(), std_series.to_numpy(), "dataset"
 
 
@@ -237,9 +236,9 @@ def preprocess_for_virtues(
     std : pd.Series, optional
         Dataset-level per-marker standard deviations, indexed by marker name.
     gaussian_blur : bool, optional
-        If True, apply a Gaussian blur after standardization.
+        If True, apply a 3x3 torchvision Gaussian blur after standardization.
     gaussian_blur_sigma : float, optional
-        The Gaussian blur sigma.
+        Positive standard deviation of the Gaussian kernel in pixels, defaulting to 1.0.
 
     Returns
     -------
@@ -251,9 +250,14 @@ def preprocess_for_virtues(
     The selected image is clipped to ``[0, q]``, transformed with ``log1p``,
     standardized, and optionally blurred. If ``mean`` and ``std`` are not supplied, image-level
     values are used with a warning. Negative values are set to zero by the clipping step.
+    Clipping, log1p and standardization use float32 PyTorch tensors on CPU, in line with spora.
+    For standardization, the denominator is the standard deviation plus 1e-8. 
+    The result is returned as a float32 NumPy array.
     """
     if not 0 <= quantile <= 1:
         raise ValueError("quantile must be a finite value between 0 and 1.")
+
+    import torch # needed for Gaussian blur in line with the spora implementation
 
     markers = mapping["marker_name"].tolist()
     protein_ids = mapping["protein_id"].tolist()
@@ -262,14 +266,19 @@ def preprocess_for_virtues(
         raise ValueError("Image must have shape [mapped_channels, y, x] matching protein_mapping rows.")
     image = image.astype(np.float32, copy=True)
 
-    # clip to specified quantile
+    # compute image-level quantiles (currently no option for providing precomputed thresholds)
     quantiles = np.quantile(image, quantile, axis=(1, 2)).astype(np.float32)
     if np.any(~np.isfinite(quantiles)) or np.any(quantiles < 0):
         raise ValueError("Computed image-level VirTues quantiles must be finite and non-negative.")
-    np.clip(image, 0, quantiles[:, None, None], out=image)
+    
+    # clip the same way as in spora, using torch operations
+    image_t = torch.from_numpy(image)
+    upper_t = torch.from_numpy(quantiles)[:, None, None]
+    lower_t = torch.zeros_like(upper_t)
+    image_t = torch.clamp(image_t, min=lower_t, max=upper_t)
 
-    # log1p transform
-    image = np.log1p(image)
+    # log1p transform, also using torch 
+    image_t = torch.log1p(image_t)
 
     # get and validate mean/std, using either dataset-level or image-level
     mean_values, std_values, mean_std_level = _resolve_mean_std(mean, std, markers)
@@ -278,22 +287,25 @@ def preprocess_for_virtues(
             "No dataset-level VirTues mean/std supplied. Falling back to image-level mean/std; results may differ "
             "from the VirTues paper preprocessing."
         )
-        mean_values = image.mean(axis=(1, 2))
-        std_values = image.std(axis=(1, 2))
+        mean_values = image_t.mean(axis=(1, 2)).numpy()
+        std_values = image_t.std(axis=(1, 2), correction=0).numpy()
 
     if np.any(~np.isfinite(std_values)) or np.any(std_values <= 0):
         raise ValueError("VirTues standard deviations must be finite and > 0.")
     if np.any(~np.isfinite(mean_values)):
         raise ValueError("VirTues means must be finite.")
 
-    # standardize the image
-    image = (image - mean_values[:, np.newaxis, np.newaxis]) / std_values[:, np.newaxis, np.newaxis]
-    image = image.astype(np.float32)
+    # standardize the image in float32 and include the denominator eps from spora
+    mean_t = torch.from_numpy(mean_values)[:, None, None]
+    std_t = torch.from_numpy(std_values)[:, None, None]
+    image_t = (image_t - mean_t) / (std_t + 1e-8)
 
-    # apply Gaussian blur if requested
+    # apply Gaussian blur if requested, using the spora torch version
     if gaussian_blur:
-        for idx in range(image.shape[0]):
-            image[idx] = gaussian_filter(image[idx], sigma=gaussian_blur_sigma, truncate=1.0)
+        from torchvision.transforms import v2
+        image_t = v2.GaussianBlur(kernel_size=3, sigma=gaussian_blur_sigma)(image_t)
+
+    image = image_t.numpy()
 
     attrs = {
         "preprocessing": PREPROCESSING,
