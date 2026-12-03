@@ -1,0 +1,9 @@
+details.tutorial-collapse > summary {
+  cursor: pointer;
+  margin-bottom: 1rem;
+}
+
+details.tutorial-collapse > summary > h2 {
+  display: inline;
+  margin: 0;
+}
